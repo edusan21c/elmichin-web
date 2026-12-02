@@ -536,6 +536,13 @@ def procesar_push(tienda_id, datos):
             db.session.add(factura)
             db.session.flush()
 
+            # 🛡️ BLINDAJE: Actualizar saldo del cliente al recibir factura nueva
+            if cliente_id_central:
+                cli_afectado = Cliente.query.get(cliente_id_central)
+                if cli_afectado:
+                    cli_afectado.saldo_actual = (cli_afectado.saldo_actual or Decimal('0')) + Decimal(str(f_data.get('saldo_pendiente', 0)))
+                    cli_afectado.sync_fecha = datetime.utcnow()
+
             for d in f_data.get('detalles', []):
                 prod_local_id = d.get('producto_id')
                 prod_nombre = (d.get('producto_nombre') or '').strip()
