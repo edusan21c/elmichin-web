@@ -536,12 +536,9 @@ def procesar_push(tienda_id, datos):
             db.session.add(factura)
             db.session.flush()
 
-            # 🛡️ BLINDAJE: Actualizar saldo del cliente al recibir factura nueva
-            if cliente_id_central:
-                cli_afectado = Cliente.query.get(cliente_id_central)
-                if cli_afectado:
-                    cli_afectado.saldo_actual = (cli_afectado.saldo_actual or Decimal('0')) + Decimal(str(f_data.get('saldo_pendiente', 0)))
-                    cli_afectado.sync_fecha = datetime.utcnow()
+            # 🛡️ CORRECCIÓN: SE ELIMINÓ EL BLINDAJE QUE SUMABA EL SALDO AQUÍ
+            # La central ya actualiza el saldo del cliente en la sección "1. CLIENTES".
+            # Sumarlo aquí causaba DOBLE CONTABILIDAD.
 
             for d in f_data.get('detalles', []):
                 prod_local_id = d.get('producto_id')
@@ -978,7 +975,8 @@ def aplicar_facturas_recibidas(tienda_id, facturas):
             )
             db.session.add(detalle)
 
-        # 🛡️ BLINDAJE: Sumar la deuda al cliente local si es factura a credito
+        # 🛡️ BLINDAJE TIENDA: Sumar la deuda al cliente local si es factura a credito
+        # (Este blindaje SÍ se queda, porque la Tienda es la que recibe la factura remota)
         if factura.tipo_pago == 'credito' and factura.saldo_pendiente > 0:
             if cliente_local:
                 cliente_local.saldo_actual = (cliente_local.saldo_actual or Decimal('0')) + factura.saldo_pendiente
