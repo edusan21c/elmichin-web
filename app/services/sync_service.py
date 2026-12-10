@@ -894,6 +894,7 @@ def aplicar_facturas_recibidas(tienda_id, facturas):
             continue
 
         cliente_local_id = None
+        cliente_local = None
         c_data = f_data.get('cliente')
         if c_data and c_data.get('nombre'):
             nombre = c_data['nombre'].strip()
@@ -927,6 +928,7 @@ def aplicar_facturas_recibidas(tienda_id, facturas):
                 db.session.add(cliente_gen)
                 db.session.flush()
             cliente_local_id = cliente_gen.id
+            cliente_local = cliente_gen
 
         fecha_hora = datetime.utcnow()
         if f_data.get('fecha_hora'):
@@ -975,6 +977,13 @@ def aplicar_facturas_recibidas(tienda_id, facturas):
                 subtotal=Decimal(str(d.get('subtotal', 0))),
             )
             db.session.add(detalle)
+
+        # 🛡️ BLINDAJE: Sumar la deuda al cliente local si es factura a credito
+        if factura.tipo_pago == 'credito' and factura.saldo_pendiente > 0:
+            if cliente_local:
+                cliente_local.saldo_actual = (cliente_local.saldo_actual or Decimal('0')) + factura.saldo_pendiente
+                cliente_local.sync_fecha = datetime.utcnow()
+
         insertadas += 1
 
     db.session.commit()
