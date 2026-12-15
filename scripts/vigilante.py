@@ -5,7 +5,7 @@ import os
 import subprocess
 from datetime import datetime, timedelta
 
-# Asegurarnos de que encuentra la carpeta raíz
+# Asegurarnos de que encuentra la carpeta raiz
 sys.path.append(r'C:\michin_web')
 
 from app import create_app
@@ -16,30 +16,52 @@ from app.models.cliente import Cliente
 from app.models.tienda import Tienda
 import requests
 
-# Intentar importar el modelo de auditoría (por si acaso varía el nombre en el futuro)
+# Intentar importar el modelo de auditoria (por si acaso varia el nombre en el futuro)
 try:
     from app.models.audit_log import AuditLog
     TIENE_AUDITORIA = True
 except ImportError:
     TIENE_AUDITORIA = False
 
+
 def enviar_telegram(app, mensaje):
+    """Envia un mensaje a Telegram. Si Markdown falla, reintenta en texto plano."""
     token = app.config.get('TELEGRAM_TOKEN', '')
     chat_id = app.config.get('TELEGRAM_CHAT_ID', '')
     if not token or not chat_id:
         print('Telegram no configurado en el sistema.')
         return False
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+
+    # 1) Intentar con Markdown (negritas, cursivas, codigo)
     try:
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
         r = requests.post(url, json={
             'chat_id': chat_id,
             'text': mensaje,
             'parse_mode': 'Markdown'
         }, timeout=10)
-        return r.status_code == 200
+        if r.status_code == 200 and r.json().get('ok'):
+            return True
+        print(f'[telegram] Markdown fallo ({r.status_code}): {r.text[:200]}')
     except Exception as e:
-        print(f'Error al conectar con Telegram: {e}')
-        return False
+        print(f'[telegram] Error red (Markdown): {e}')
+
+    # 2) Fallback: reintento sin parse_mode (texto plano, siempre llega)
+    try:
+        r = requests.post(url, json={
+            'chat_id': chat_id,
+            'text': mensaje
+        }, timeout=10)
+        if r.status_code == 200 and r.json().get('ok'):
+            print('[telegram] Enviado en texto plano (Markdown fallo)')
+            return True
+        print(f'[telegram] Fallo texto plano ({r.status_code}): {r.text[:200]}')
+    except Exception as e:
+        print(f'[telegram] Error red (plano): {e}')
+
+    return False
+
 
 def generar_reporte(app):
     with app.app_context():
@@ -47,14 +69,14 @@ def generar_reporte(app):
         ahora_local = ahora_utc - timedelta(hours=5)
         inicio_hoy_local = ahora_local.replace(hour=0, minute=0, second=0, microsecond=0)
         inicio_hoy_utc = inicio_hoy_local + timedelta(hours=5)
-        
+
         tiendas = Tienda.query.filter_by(activa=True).all()
         lineas = []
         lineas.append("🤖 *REPORTE DEL SISTEMA EL MICHIN*")
         lineas.append(f"📅 {ahora_local.strftime('%d/%m/%Y %H:%M')}")
         lineas.append("")
 
-        # ---- Estado de Sincronización (Pendientes Globales) ----
+        # ---- Estado de Sincronizacion (Pendientes Globales) ----
         pendientes = ProductoTienda.query.filter_by(sync_estado='pendiente').count()
         if pendientes > 0:
             lineas.append(f"🔄 *Sincronización:* ⚠️ Hay {pendientes} actualizaciones pendientes por enviar.")
@@ -64,7 +86,6 @@ def generar_reporte(app):
 
         # ---- Reporte por tienda ----
         for tienda in tiendas:
-            # 1. Productos Activos (Join para ignorar INACTIVOS)
             total_prod = db.session.query(ProductoTienda).join(
                 Producto, ProductoTienda.producto_id == Producto.id
             ).filter(
@@ -72,7 +93,6 @@ def generar_reporte(app):
                 db.func.coalesce(Producto.categoria, '') != 'INACTIVO'
             ).count()
 
-            # 2. Stock Bajo
             stock_bajo = db.session.query(ProductoTienda).join(
                 Producto, ProductoTienda.producto_id == Producto.id
             ).filter(
@@ -82,7 +102,6 @@ def generar_reporte(app):
                 ProductoTienda.cantidad <= 5
             ).count()
 
-            # 3. Agotados
             agotados = db.session.query(ProductoTienda).join(
                 Producto, ProductoTienda.producto_id == Producto.id
             ).filter(
@@ -91,7 +110,6 @@ def generar_reporte(app):
                 ProductoTienda.cantidad <= 0
             ).count()
 
-            # 4. Ventas de hoy
             ventas_hoy = db.session.query(
                 db.func.count(Factura.id),
                 db.func.coalesce(db.func.sum(Factura.total), 0)
@@ -100,13 +118,12 @@ def generar_reporte(app):
             num_facturas = ventas_hoy[0] or 0
             monto_hoy = float(ventas_hoy[1] or 0)
 
-            # 5. Estado de Conexión (Basado en última actividad de la tienda)
             max_factura = db.session.query(db.func.max(Factura.sync_fecha)).filter(Factura.tienda_id == tienda.id).scalar()
             max_cliente = db.session.query(db.func.max(Cliente.sync_fecha)).filter(Cliente.tienda_id == tienda.id).scalar()
-            
+
             fechas = [f for f in [max_factura, max_cliente] if f is not None]
             ultima_conexion = max(fechas) if fechas else None
-            
+
             estado_conexion = "⚪ Sin actividad"
             if ultima_conexion:
                 diff = ahora_utc - ultima_conexion
@@ -134,7 +151,7 @@ def generar_reporte(app):
         lineas.append(f"   Total adeudado: ${float(clientes_deuda[1]):,.0f}")
         lineas.append("")
 
-        # ---- Chismes del Sistema (Auditoría) ----
+        # ---- Chismes del Sistema (Auditoria) ----
         if TIENE_AUDITORIA:
             try:
                 logs = AuditLog.query.order_by(AuditLog.fecha.desc()).limit(5).all()
@@ -145,7 +162,7 @@ def generar_reporte(app):
                         usuario = getattr(l, 'usuario_nombre', 'Sistema')
                         accion = l.accion.replace('_', ' ').capitalize() if l.accion else 'Acción'
                         detalle = (l.detalle[:40] + '...') if l.detalle and len(l.detalle) > 40 else l.detalle
-                        
+
                         lineas.append(f"   • {fecha_str} | {usuario} hizo: _{accion}_")
                         if detalle:
                             lineas.append(f"     ↳ {detalle}")
@@ -154,7 +171,7 @@ def generar_reporte(app):
                 lineas.append(f"🕵️ _No se pudieron cargar los chismes: {e}_")
                 lineas.append("")
 
-        # ---- Estado del Código (Git) ----
+        # ---- Estado del Codigo (Git) ----
         try:
             git_hash = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=r'C:\michin_web', text=True).strip()
             git_msg = subprocess.check_output(['git', 'log', '-1', '--pretty=%s'], cwd=r'C:\michin_web', text=True).strip()
@@ -168,6 +185,7 @@ def generar_reporte(app):
 
         return "\n".join(lineas)
 
+
 def main():
     app = create_app()
     reporte = generar_reporte(app)
@@ -177,6 +195,7 @@ def main():
         print("✅ Reporte enviado a Telegram exitosamente.")
     else:
         print("❌ No se pudo enviar el reporte a Telegram.")
+
 
 if __name__ == '__main__':
     main()
